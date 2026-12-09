@@ -90,11 +90,16 @@ export class BookingsService {
       throw new NotFoundException(`Бронювання ${id} не знайдено`);
     }
 
+    const seats =
+      booking.seats && booking.seats.length > 0 ? booking.seats : [booking.seat];
+
     await this.sessionModel.updateOne(
       { _id: booking.session },
       {
         $pull: {
-          occupiedSeats: { row: booking.seat.row, number: booking.seat.number },
+          occupiedSeats: {
+            $or: seats.map((s) => ({ row: s.row, number: s.number })),
+          },
         },
       },
     );
