@@ -5,22 +5,13 @@ import {
   HttpException,
   HttpStatus,
   Logger,
-} from "@nestjs/common";
-import { Request, Response } from "express";
-import { QueryFailedError } from "typeorm";
-
-interface ErrorBody {
-  statusCode: number;
-  message: string;
-  error: string;
-  path: string;
-  timestamp: string;
-}
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { Error as MongooseError } from 'mongoose';
 
 /**
- * Єдиний формат помилок для всього API.
- * Перехоплює і HttpException, і помилки БД, і непередбачені винятки,
- * щоб клієнт ніколи не отримував різнорідні структури або стек.
+ * Єдине місце, де помилки Mongoose перетворюються на HTTP-коди.
+ * Без нього CastError і ValidationError віддають 500 замість 400/409.
  */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -28,78 +19,51 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
-    const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request>();
+    const res = ctx.getResponse<Response>();
 
-    const { status, message } = this.resolve(exception);
+    let status = HttpStatus.INTERNAL_SERVER_ERROR;
+    let message: string | string[] = 'Internal server error';
 
-    if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
-      this.logger.error(
-        `${request.method} ${request.url} -> ${status}: ${message}`,
-        exception instanceof Error ? exception.stack : undefined,
+    if (exception instanceof HttpException) {
+      status = exception.getStatus();
+      const body = exception.getResponse();
+      message =
+        typeof body === 'string'
+          ? body
+          : ((body as { message?: string | string[] }).message ??
+            exception.message);
+      if (Array.isArray(message)) message = message.join('; ');
+    } else if (exception instanceof MongooseError.CastError) {
+      status = HttpStatus.BAD_REQUEST;
+      message = `Некоректне значення поля "${exception.path}": ${String(exception.value)}`;
+    } else if (exception instanceof MongooseError.ValidationError) {
+      status = HttpStatus.BAD_REQUEST;
+      message = Object.values(exception.errors)
+        .map((e) => e.message)
+        .join('; ');
+    } else if (
+      typeof exception === 'object' &&
+      exception !== null &&
+      (exception as { code?: number }).code === 11000
+    ) {
+      status = HttpStatus.CONFLICT;
+      const keys = Object.keys(
+        (exception as { keyValue?: Record<string, unknown> }).keyValue ?? {},
       );
+      message = `Документ з таким значенням уже існує${keys.length ? `: ${keys.join(', ')}` : ''}`;
+    } else if (exception instanceof Error) {
+      message = exception.message;
+      this.logger.error(exception.message, exception.stack);
     }
 
-    const body: ErrorBody = {
+    if (status >= 500) {
+      this.logger.error(String(message));
+    }
+
+    res.status(status).json({
       statusCode: status,
       message,
-      error: HttpStatus[status] ?? "Error",
-      path: request.url,
       timestamp: new Date().toISOString(),
-    };
-
-    response.status(status).json(body);
-  }
-
-  private resolve(exception: unknown): { status: number; message: string } {
-    if (exception instanceof HttpException) {
-      const status = exception.getStatus();
-      const payload = exception.getResponse();
-
-      if (typeof payload === "string") {
-        return { status, message: payload };
-      }
-
-      const message = (payload as { message?: string | string[] }).message;
-      return {
-        status,
-        message: Array.isArray(message)
-          ? message.join("; ")
-          : (message ?? exception.message),
-      };
-    }
-
-    if (exception instanceof QueryFailedError) {
-      const code = (exception as QueryFailedError & { code?: string }).code;
-
-      if (code === "23505") {
-        return {
-          status: HttpStatus.CONFLICT,
-          message: "Запис з такими даними вже існує",
-        };
-      }
-      if (code === "23503") {
-        return {
-          status: HttpStatus.CONFLICT,
-          message: "Запис використовується в інших даних і не може бути змінений",
-        };
-      }
-      if (code === "23514") {
-        return {
-          status: HttpStatus.BAD_REQUEST,
-          message: "Дані порушують обмеження цілісності бази даних",
-        };
-      }
-
-      return {
-        status: HttpStatus.BAD_REQUEST,
-        message: "Некоректний запит до бази даних",
-      };
-    }
-
-    return {
-      status: HttpStatus.INTERNAL_SERVER_ERROR,
-      message: "Внутрішня помилка сервера",
-    };
+    });
   }
 }

@@ -1,85 +1,102 @@
 import {
-  ConflictException,
+  BadRequestException,
   Injectable,
   NotFoundException,
-} from "@nestjs/common";
-import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
-
-import { Showing } from "../showings/entities/showing.entity";
-import { CreateHallDto } from "./dto/create-hall.dto";
-import { Hall } from "./entities/hall.entity";
-
-export interface Seat {
-  row: number;
-  seat: number;
-}
+} from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
+import {
+  PaginatedResult,
+  PaginationQueryDto,
+  buildMeta,
+} from '../common/dto/pagination-query.dto';
+import { CreateHallDto } from './dto/create-hall.dto';
+import { Hall, HallDocument } from './hall.schema';
 
 @Injectable()
 export class HallsService {
   constructor(
-    @InjectRepository(Hall)
-    private readonly halls: Repository<Hall>,
-    @InjectRepository(Showing)
-    private readonly showings: Repository<Showing>,
+    @InjectModel(Hall.name) private readonly hallModel: Model<HallDocument>,
   ) {}
 
   async create(dto: CreateHallDto): Promise<Hall> {
-    const existing = await this.halls
-      .createQueryBuilder("hall")
-      .where("lower(hall.name) = lower(:name)", { name: dto.name })
-      .getOne();
+    const seats = (
+      dto.seats && dto.seats.length > 0
+        ? dto.seats
+        : this.generateSeats(dto.rows, dto.seatsPerRow)
+    ) as Array<{ row: number; number: number; type?: 'standard' | 'vip' }>;
 
-    if (existing) {
-      throw new ConflictException(`Зал з назвою «${dto.name}» вже існує`);
-    }
-
-    return this.halls.save(this.halls.create(dto));
+    const created = await this.hallModel.create({
+      name: dto.name,
+      rows: dto.rows,
+      seatsPerRow: dto.seatsPerRow,
+      seats: seats.map((s) => ({ ...s, type: s.type ?? 'standard' })),
+    });
+    return created.toJSON() as Hall;
   }
 
-  findAll(): Promise<Hall[]> {
-    return this.halls.find({ order: { name: "ASC" } });
-  }
-
-  async findOne(id: string): Promise<Hall> {
-    const hall = await this.halls.findOne({ where: { id } });
-    if (!hall) {
-      throw new NotFoundException(`Зал з id ${id} не знайдено`);
-    }
-    return hall;
-  }
-
-  async withSeats(id: string): Promise<Hall & { seats: Seat[] }> {
-    const hall = await this.findOne(id);
-    return { ...hall, seats: this.buildSeats(hall) };
-  }
-
-  buildSeats(hall: Hall): Seat[] {
-    const seats: Seat[] = [];
-    for (let row = 1; row <= hall.rows; row += 1) {
-      for (let seat = 1; seat <= hall.seatsPerRow; seat += 1) {
-        seats.push({ row, seat });
+  private generateSeats(
+    rows: number,
+    seatsPerRow: number,
+  ): CreateHallDto['seats'] {
+    const seats = [];
+    for (let row = 1; row <= rows; row += 1) {
+      for (let number = 1; number <= seatsPerRow; number += 1) {
+        seats.push({ row, number, type: 'standard' as const });
       }
     }
     return seats;
   }
 
-  isSeatInHall(hall: Hall, row: number, seat: number): boolean {
-    return (
-      row >= 1 && row <= hall.rows && seat >= 1 && seat <= hall.seatsPerRow
-    );
+  async findAll(query: PaginationQueryDto): Promise<PaginatedResult<Hall>> {
+    const skip = (query.page - 1) * query.limit;
+    const [items, total] = await Promise.all([
+      this.hallModel
+        .find()
+        .sort({ name: 1 })
+        .skip(skip)
+        .limit(query.limit)
+        .exec(),
+      this.hallModel.countDocuments().exec(),
+    ]);
+    return {
+      data: items.map((doc) => doc.toJSON() as Hall),
+      meta: buildMeta(total, query.page, query.limit),
+    };
   }
 
-  async remove(id: string): Promise<void> {
-    const hall = await this.findOne(id);
+  async findOne(id: string): Promise<Hall> {
+    const doc = await this.hallModel.findById(id).exec();
+    if (!doc) {
+      throw new NotFoundException(`Зал ${id} не знайдено`);
+    }
+    return doc.toJSON() as Hall;
+  }
 
-    const showingsCount = await this.showings.count({ where: { hallId: id } });
-    if (showingsCount > 0) {
-      throw new ConflictException(
-        `Зал з id ${id} використовується у ${showingsCount} сеансах і не може бути видалений`,
+  /**
+   * Перевірка, що місце існує в схемі залу.
+   * Використовується сервісом бронювань перед атомарним оновленням.
+   */
+  async assertSeatExists(
+    hallId: string,
+    row: number,
+    number: number,
+  ): Promise<void> {
+    const exists = await this.hallModel
+      .exists({ _id: hallId, 'seats.row': row, 'seats.number': number })
+      .exec();
+    if (!exists) {
+      throw new BadRequestException(
+        `Місця ряду ${row} під номером ${number} немає в схемі залу`,
       );
     }
+  }
 
-    await this.halls.remove(hall);
+  async remove(id: string): Promise<{ deleted: true; id: string }> {
+    const doc = await this.hallModel.findByIdAndDelete(id).exec();
+    if (!doc) {
+      throw new NotFoundException(`Зал ${id} не знайдено`);
+    }
+    return { deleted: true, id };
   }
 }

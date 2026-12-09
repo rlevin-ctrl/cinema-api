@@ -3,60 +3,45 @@ import {
   Controller,
   Delete,
   Get,
-  HttpCode,
   Param,
-  ParseUUIDPipe,
   Post,
-} from "@nestjs/common";
-import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
+  Query,
+} from '@nestjs/common';
+import {
+  ApiConflictResponse,
+  ApiCreatedResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
+import { Booking } from './booking.schema';
+import { BookingsService } from './bookings.service';
+import { CreateBookingDto } from './dto/create-booking.dto';
 
-import { BookingsService } from "./bookings.service";
-import { CreateBookingDto } from "./dto/create-booking.dto";
-
-@ApiTags("bookings")
-@Controller()
+@ApiTags('bookings')
+@Controller('bookings')
 export class BookingsController {
   constructor(private readonly bookingsService: BookingsService) {}
 
-  @Get("bookings")
-  @ApiOperation({ summary: "Отримати всі бронювання" })
-  @ApiResponse({ status: 200, description: "Масив бронювань" })
-  findAll() {
-    return this.bookingsService.findAll();
-  }
-
-  @Post("showings/:id/bookings")
-  @ApiOperation({ summary: "Забронювати місця на сеанс (транзакційно)" })
-  @ApiResponse({ status: 201, description: "Бронювання створено" })
-  @ApiResponse({
-    status: 400,
-    description: "Порожній масив, повтор місця або місця немає в залі",
+  @Post()
+  @ApiOperation({
+    summary: 'Забронювати місця (одне атомарне оновлення сеансу)',
   })
-  @ApiResponse({ status: 404, description: "Сеанс не знайдено" })
-  @ApiResponse({
-    status: 409,
-    description: "Місце вже заброньоване (перевірка унікальним індексом)",
-  })
-  create(@Param("id", ParseUUIDPipe) id: string, @Body() dto: CreateBookingDto) {
-    return this.bookingsService.create(id, dto);
+  @ApiCreatedResponse({ description: 'Місця заброньовано' })
+  @ApiConflictResponse({ description: 'Місце вже зайняте' })
+  create(@Body() dto: CreateBookingDto): Promise<Booking> {
+    return this.bookingsService.create(dto);
   }
 
-  @Get("showings/:id/bookings")
-  @ApiOperation({ summary: "Отримати бронювання сеансу" })
-  @ApiResponse({ status: 200, description: "Масив бронювань сеансу" })
-  @ApiResponse({ status: 400, description: "id не є коректним UUID" })
-  @ApiResponse({ status: 404, description: "Сеанс не знайдено" })
-  findByShowing(@Param("id", ParseUUIDPipe) id: string) {
-    return this.bookingsService.findByShowing(id);
+  @Get()
+  @ApiOperation({ summary: 'Бронювання за сеансом' })
+  findBySession(@Query('sessionId', ParseObjectIdPipe) sessionId: string) {
+    return this.bookingsService.findBySession(sessionId);
   }
 
-  @Delete("bookings/:id")
-  @HttpCode(204)
-  @ApiOperation({ summary: "Скасувати бронювання" })
-  @ApiResponse({ status: 204, description: "Бронювання скасовано" })
-  @ApiResponse({ status: 400, description: "id не є коректним UUID" })
-  @ApiResponse({ status: 404, description: "Бронювання не знайдено" })
-  async remove(@Param("id", ParseUUIDPipe) id: string) {
-    await this.bookingsService.remove(id);
+  @Delete(':id')
+  @ApiOperation({ summary: 'Скасувати бронювання — місця звільняються' })
+  cancel(@Param('id', ParseObjectIdPipe) id: string) {
+    return this.bookingsService.cancel(id);
   }
 }
