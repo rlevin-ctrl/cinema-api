@@ -22,9 +22,6 @@ export class Seat {
 
 export const SeatSchema = SchemaFactory.createForClass(Seat);
 
-// місце в межах залу унікальне
-SeatSchema.index({ row: 1, number: 1 }, { unique: true });
-
 @Schema(baseSchemaOptions)
 export class Hall {
   @Prop({

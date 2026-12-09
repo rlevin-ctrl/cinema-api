@@ -24,7 +24,19 @@ export class HallsService {
       dto.seats && dto.seats.length > 0
         ? dto.seats
         : this.generateSeats(dto.rows, dto.seatsPerRow)
-    ) as Array<{ row: number; number: number; type?: 'standard' | 'vip' }>;
+    ) as Array<{ row: number; number: number; type?: "standard" | "vip" }>;
+
+    // у межах одного залу місце не може повторюватись
+    const seen = new Set<string>();
+    for (const seat of seats) {
+      const key = `${seat.row}:${seat.number}`;
+      if (seen.has(key)) {
+        throw new BadRequestException(
+          `Місце ряд ${seat.row} №${seat.number} вказано двічі`,
+        );
+      }
+      seen.add(key);
+    }
 
     const created = await this.hallModel.create({
       name: dto.name,
